@@ -17,21 +17,29 @@ from pathlib import Path
 import pandas as pd
 
 
+FIELDS = {"open": "Open", "high": "High", "low": "Low", "close": "Close", "volume": "Volume"}
+
+
 def fetch_prices(tickers: list[str], start: str, end: str, cache_dir: Path) -> dict[str, pd.DataFrame]:
-    """Adjusted open and close from Yahoo Finance via yfinance: {"open": df, "close": df}, date x ticker."""
+    """Adjusted daily OHLC and volume from Yahoo Finance via yfinance.
+
+    Returns {"open", "high", "low", "close", "volume"} -> date x ticker tables.
+    """
     cache_dir.mkdir(parents=True, exist_ok=True)
     key = hashlib.sha1(",".join(sorted(tickers)).encode()).hexdigest()[:10]   # identity, not just count
-    files = {k: cache_dir / f"{k}_{start}_{end}_{key}.csv" for k in ("open", "close")}
+    files = {k: cache_dir / f"{k}_{start}_{end}_{key}.csv" for k in FIELDS}
     if all(f.exists() for f in files.values()):
         return {k: pd.read_csv(f, index_col=0, parse_dates=True) for k, f in files.items()}
 
     import yfinance as yf  # imported lazily so tests run without it
 
-    # Pull a little extra at the end so the last signal day still has a next-day return.
-    end_pad = (pd.Timestamp(end) + pd.Timedelta(days=7)).strftime("%Y-%m-%d")
-    data = yf.download(tickers, start=start, end=end_pad, auto_adjust=True, progress=False)
+    # Pull extra at both ends: 30 days before for rolling market features, a week
+    # after so the last signal day still has a next-day return.
+    start_pad = (pd.Timestamp(start) - pd.Timedelta(days=45)).strftime("%Y-%m-%d")
+    end_pad = (pd.Timestamp(end) + pd.Timedelta(days=45)).strftime("%Y-%m-%d")
+    data = yf.download(tickers, start=start_pad, end=end_pad, auto_adjust=True, progress=False)
     out = {}
-    for k, col in (("open", "Open"), ("close", "Close")):
+    for k, col in FIELDS.items():
         df = data[col] if isinstance(data.columns, pd.MultiIndex) else data[[col]].rename(columns={col: tickers[0]})
         df = df.dropna(how="all")
         df.index = pd.to_datetime(df.index).tz_localize(None)

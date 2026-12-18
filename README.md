@@ -33,7 +33,7 @@ python -m redsent.run --source synthetic --edge 0 --name demo_null
 
 # 3. Real data: 2024 posts from three subreddits, prices from Yahoo,
 #    plus Wikipedia page views and Google Trends as plain-attention benchmarks
-python -m redsent.run --source arctic --start 2024-01-01 --end 2025-01-01 --attention wiki trends --name my_2024
+python -m redsent.run --source arctic --start 2024-01-01 --end 2025-01-01 --attention wiki trends --holdout 0 --name my_2024
 
 # 4. Only when you've finished developing: unlock the hold-out, once
 python -m redsent.run --source arctic --attention wiki trends --final --name my_2024_final
@@ -77,7 +77,11 @@ These archives are for research use; they carry no commercial licence.
 | `redsent/features.py` | Assign each post to the right trading day (NYSE calendar, cutoff before the close), score each ticker from the sentences that mention it, aggregate to daily signals |
 | `redsent/attention.py` | Wikipedia page views and Google Trends, turned into abnormal-attention z-scores |
 | `redsent/analysis.py` | Per-ticker correlations, daily cross-sectional IC, Granger tests, Fama-MacBeth, Benjamini-Hochberg |
-| `redsent/backtest.py` | Walk-forward long/short backtest with costs, plus a placebo test |
+| `redsent/backtest.py` | Walk-forward long/short backtest with execution-aware costs, placebo test, P&L attribution |
+| `redsent/market.py` | Market features (returns, volatility, volume, range) and volatility/volume targets |
+| `redsent/models.py` | The model ladder: market-only ridge vs. the same plus Reddit, Wikipedia and Trends |
+| `redsent/events.py` | Extreme-attention event study with matched baselines and month-block bootstrap |
+| `scripts/download_history.py` | Download several years of posts, a month at a time, restartable |
 | `redsent/synthetic.py` | Fake data with a planted effect, for tests and offline demos |
 | `redsent/run.py` | Runs everything and writes the report |
 
@@ -85,23 +89,40 @@ These archives are for research use; they carry no commercial licence.
 
 ### Real data, 2024 (r/wallstreetbets, r/stocks, r/investing; 30 tickers)
 
-249k posts, 53k ticker mentions. Reports:
-[`results/reddit_2024_moc/report.md`](results/reddit_2024_moc/report.md) (trade at the close) and
-[`results/reddit_2024_next_open/report.md`](results/reddit_2024_next_open/report.md) (trade next open to close).
+249k posts, 53k ticker mentions. 2024 is now treated entirely as development
+data (`--holdout 0`); 2025 is the locked test period. Reports:
+[`results/reddit_2024_dev_moc/report.md`](results/reddit_2024_dev_moc/report.md) (trade at the close) and
+[`results/reddit_2024_dev_next_open/report.md`](results/reddit_2024_dev_next_open/report.md)
+(trade next open to close, using posts up to 9:00am).
 
-**Nothing predicts next-day returns.** No Reddit signal, and neither Wikipedia
-views nor Google Trends, has a next-day IC distinguishable from zero in the
-development period or the hold-out. Holding attention fixed, Reddit sentiment
-adds nothing (Fama-MacBeth t = 0.03). The walk-forward backtest loses money after
-costs in both execution styles, and on the hold-out.
+**Direction.** Nothing predicts next-day returns. No Reddit signal, and neither
+Wikipedia views nor Google Trends, beats a market-data-only model (prior returns,
+volatility, volume). Holding attention fixed, Reddit sentiment adds nothing.
 
-A first version of the pipeline did find `sent_mean` "nearly significant"
-(IC 0.039, p = 0.017). It disappeared once each ticker was scored only on the
-sentences that mention it and posts in the last 30 minutes before the close were
-moved to the next day. A result that vanishes under small, reasonable fixes was
-never real. See the guide for what to try next.
+**Size of move.** Market data predicts tomorrow's absolute return (IC 0.44) and
+range (IC 0.79) very well, because volatility clusters. Reddit adds nothing to it.
 
-Note: the 2024 hold-out has now been looked at. Use 2025 as the next locked period.
+**Volume.** Reddit attention adds a small but statistically significant amount
+to predicting tomorrow's abnormal volume (IC +0.006 over market data, t = 3.0).
+That's real but far too small to trade on by itself.
+
+**Events.** On the 33 days with extreme Reddit attention, the next day's move is
+bigger and volume is much higher than the same stock's normal days, but there's no
+reliable drift or reversal over 1-20 days. 33 events is too few to split by tone
+and prior move; the 2019-2025 history will fix that.
+
+**Why the hindsight backtest looked good.** The fixed `attention_x_sent`
+strategy's gross profit came 72% from its 10 best days out of 251, and 23% from
+GME. Without GME and AMC its net Sharpe falls from 1.03 to 0.14.
+
+**Next-open costs were understated in PR 1.** That strategy opens and closes its
+whole book every day (turnover 2.0, not 1.4). With the fix its development-period
+net return went from +1% to -30% a year.
+
+An early version of the pipeline found `sent_mean` "nearly significant"
+(p = 0.017). It disappeared once each ticker was scored only on its own sentences
+and last-minute posts moved to the next day. A result that vanishes under small,
+reasonable fixes was never real.
 
 ### Synthetic data (known answer)
 

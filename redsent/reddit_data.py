@@ -66,7 +66,12 @@ def fetch_arctic_shift(
             "limit": page_size, "sort": "asc", "fields": fields,
         }
         for attempt in range(5):
-            resp = session.get(endpoint, params=params, timeout=60)
+            try:
+                resp = session.get(endpoint, params=params, timeout=60)
+            except requests.exceptions.RequestException:
+                # dropped connection, proxy reset, timeout: back off and retry
+                time.sleep(2 ** attempt + 1)
+                continue
             # 422 shows up occasionally under load; it succeeds on retry.
             if resp.status_code in (422, 429) or resp.status_code >= 500:
                 time.sleep(2 ** attempt + 1)
@@ -74,7 +79,7 @@ def fetch_arctic_shift(
             resp.raise_for_status()
             break
         else:
-            resp.raise_for_status()
+            raise RuntimeError(f"Arctic Shift kept failing for r/{subreddit} after={after}")
         batch = resp.json().get("data") or []
         if not batch:
             break

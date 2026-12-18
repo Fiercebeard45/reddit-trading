@@ -1,8 +1,9 @@
 # Results: `synthetic_edge`
 
 Source: **synthetic** (planted edge = 0.003). Scorer: **vader**.
-Execution: **moc** (order in before today's close, exit at tomorrow's close); posts count for a day only if written
-30 minutes before that day's close (NYSE calendar, early closes included).
+Execution: **moc** (order in before today's close, exit at tomorrow's close); posts count only if written
+30 minutes before that day's close
+(NYSE calendar, early closes included).
 138,286 posts/comments, 129,040 ticker mentions, 30 tickers,
 401 trading days. Development period ends 2025-01-27; the rest is locked.
 
@@ -140,7 +141,119 @@ Placebo (signal shuffled across tickers each day, 30 runs): real net Sharpe
 | mentions_z       |            0.05811 |         0.6757 |         -0.2022  |      -2.466  |           -0.2394  |
 | attention_x_sent |            0.2841  |         2.644  |         -0.06634 |      -0.6627 |           -0.1696  |
 
-## 7. Locked hold-out
+## 7. Where the hindsight P&L came from
+
+Attribution for the fixed `sent_mean` strategy above (gross, development period).
+Total gross P&L 0.463; the best 10 of 279 days
+contributed **31%** of it.
+
+| side   |    pnl |
+|:-------|-------:|
+| long   | 0.3388 |
+| short  | 0.1244 |
+
+Top and bottom tickers:
+
+| ticker   |       pnl |   days_held |   share_of_total |
+|:---------|----------:|------------:|-----------------:|
+| AMC      |  0.0499   |         279 |          0.1077  |
+| NVDA     |  0.04296  |         276 |          0.09275 |
+| F        |  0.04233  |         272 |          0.09139 |
+| AMZN     |  0.03437  |         279 |          0.07421 |
+| NFLX     |  0.03352  |         277 |          0.07238 |
+| AMD      |  0.004057 |         276 |          0.00876 |
+| MU       |  0.00113  |         272 |          0.00244 |
+| SOFI     | -0.01764  |         276 |         -0.03808 |
+| INTC     | -0.02048  |         277 |         -0.04422 |
+| MSFT     | -0.03308  |         276 |         -0.07141 |
+
+Every fixed signal again **without GME, AMC**:
+
+| signal           |   gross_ann_return |   gross_sharpe |   net_ann_return |   net_sharpe |
+|:-----------------|-------------------:|---------------:|-----------------:|-------------:|
+| sent_mean        |            0.4288  |         3.914  |         0.001373 |      0.06092 |
+| sent_change      |            0.2165  |         2.117  |        -0.1642   |     -1.837   |
+| mentions_z       |            0.03115 |         0.3835 |        -0.218    |     -2.655   |
+| attention_x_sent |            0.278   |         2.525  |        -0.06845  |     -0.6653  |
+
+## 8. Does Reddit add to market data? (model ladder)
+
+Walk-forward ridge on daily ranks, refit every 20 days on the previous
+60. `mean_ic` is the out-of-sample rank correlation of predictions with the
+target. `ic_vs_M1` is the improvement over the market-only model on the same days, with
+a Newey-West t-stat. Targets: `next_xret` market-adjusted next-day return;
+`next_absret` size of tomorrow's move; `next_range` tomorrow's high-low range;
+`next_abnvol` tomorrow's volume vs its 20-day norm.
+
+| target      | model          |   days |    mean_ic |     t_nw |          p |    ic_vs_M1 |   t_vs_M1 |     p_vs_M1 |
+|:------------|:---------------|-------:|-----------:|---------:|-----------:|------------:|----------:|------------:|
+| next_xret   | M0 random      |    220 | -0.007283  | -0.5444  | 0.5867     | nan         |  nan      | nan         |
+| next_xret   | M1 market      |    220 |  0.03748   |  3.126   | 0.002012   | nan         |  nan      | nan         |
+| next_xret   | M2 +attention  |    220 |  0.0399    |  3.465   | 0.0006376  |   0.002419  |    0.4558 |   0.649     |
+| next_xret   | M3 +sentiment  |    220 |  0.05336   |  4.44    | 1.429e-05  |   0.01588   |    1.861  |   0.06405   |
+| next_xret   | M4 +all Reddit |    220 |  0.0519    |  4.159   | 4.596e-05  |   0.01442   |    1.411  |   0.1598    |
+| next_absret | M0 random      |    220 |  0.01389   |  1.084   | 0.2796     | nan         |  nan      | nan         |
+| next_absret | M1 market      |    220 |  0.007681  |  0.5951  | 0.5524     | nan         |  nan      | nan         |
+| next_absret | M2 +attention  |    220 |  0.01208   |  0.9209  | 0.3581     |   0.004397  |    0.5332 |   0.5944    |
+| next_absret | M3 +sentiment  |    220 |  0.01163   |  0.8804  | 0.3796     |   0.003944  |    0.5133 |   0.6083    |
+| next_absret | M4 +all Reddit |    220 |  0.01617   |  1.223   | 0.2226     |   0.008492  |    0.8077 |   0.4201    |
+| next_range  | M0 random      |    220 | -0.0006735 | -0.05277 | 0.958      | nan         |  nan      | nan         |
+| next_range  | M1 market      |    220 | -0.01507   | -1.31    | 0.1916     | nan         |  nan      | nan         |
+| next_range  | M2 +attention  |    220 | -0.01379   | -1.093   | 0.2756     |   0.00128   |    0.1875 |   0.8515    |
+| next_range  | M3 +sentiment  |    220 | -0.005865  | -0.4842  | 0.6287     |   0.009202  |    0.9073 |   0.3652    |
+| next_range  | M4 +all Reddit |    220 | -0.01027   | -0.8635  | 0.3888     |   0.004797  |    0.4364 |   0.6629    |
+| next_abnvol | M0 random      |    220 |  0.0126    |  1.039   | 0.3001     | nan         |  nan      | nan         |
+| next_abnvol | M1 market      |    220 |  0.3899    | 33.16    | 2.55e-87   | nan         |  nan      | nan         |
+| next_abnvol | M2 +attention  |    220 |  0.4613    | 44.93    | 1.659e-112 |   0.07142   |   10.26   |   1.962e-20 |
+| next_abnvol | M3 +sentiment  |    220 |  0.3904    | 32.65    | 4.143e-86  |   0.0005137 |    0.4918 |   0.6234    |
+| next_abnvol | M4 +all Reddit |    220 |  0.4594    | 44.26    | 3.325e-111 |   0.06948   |    9.659  |   1.295e-18 |
+
+## 9. Extreme-attention events
+
+Event: `mentions_z >= 3` and at least 20 mentions, no repeat within 5 days.
+25 events. Outcomes are event minus the same ticker's non-event average
+(same prior-move bucket); 95% intervals from a bootstrap over calendar months.
+
+| group      | outcome     |   n |   mean_abnormal |    ci_low |   ci_high | excludes_zero   |
+|:-----------|:------------|----:|----------------:|----------:|----------:|:----------------|
+| all events | fwd_xret_1  |  25 |       -0.004439 | -0.01879  |  0.007412 | False           |
+| all events | fwd_xret_3  |  25 |       -0.006443 | -0.03141  |  0.02694  | False           |
+| all events | fwd_xret_5  |  25 |       -0.01243  | -0.04903  |  0.02671  | False           |
+| all events | fwd_xret_10 |  25 |       -0.01684  | -0.06789  |  0.02267  | False           |
+| all events | fwd_xret_20 |  25 |       -0.02996  | -0.09072  |  0.02724  | False           |
+| all events | next_absret |  25 |       -0.002415 | -0.007049 |  0.003249 | False           |
+| all events | next_abnvol |  25 |        0.4685   |  0.3698   |  0.6211   | True            |
+
+By prior 5-day move and tone (intervals only for groups with 10+ events across 4+ months):
+
+| group                     | outcome     |   n |   mean_abnormal |   ci_low |   ci_high |   excludes_zero |
+|:--------------------------|:------------|----:|----------------:|---------:|----------:|----------------:|
+| prior up, tone positive   | fwd_xret_1  |   6 |       -0.006868 |      nan |       nan |             nan |
+| prior up, tone positive   | fwd_xret_5  |   6 |       -0.008725 |      nan |       nan |             nan |
+| prior up, tone positive   | fwd_xret_20 |   6 |       -0.04529  |      nan |       nan |             nan |
+| prior up, tone positive   | next_absret |   6 |        0.003764 |      nan |       nan |             nan |
+| prior up, tone negative   | fwd_xret_1  |   0 |      nan        |      nan |       nan |             nan |
+| prior up, tone negative   | fwd_xret_5  |   0 |      nan        |      nan |       nan |             nan |
+| prior up, tone negative   | fwd_xret_20 |   0 |      nan        |      nan |       nan |             nan |
+| prior up, tone negative   | next_absret |   0 |      nan        |      nan |       nan |             nan |
+| prior flat, tone positive | fwd_xret_1  |   2 |       -0.007584 |      nan |       nan |             nan |
+| prior flat, tone positive | fwd_xret_5  |   2 |       -0.08448  |      nan |       nan |             nan |
+| prior flat, tone positive | fwd_xret_20 |   2 |        0.0858   |      nan |       nan |             nan |
+| prior flat, tone positive | next_absret |   2 |       -0.004698 |      nan |       nan |             nan |
+| prior flat, tone negative | fwd_xret_1  |   7 |       -0.001156 |      nan |       nan |             nan |
+| prior flat, tone negative | fwd_xret_5  |   7 |        0.02292  |      nan |       nan |             nan |
+| prior flat, tone negative | fwd_xret_20 |   7 |        0.0586   |      nan |       nan |             nan |
+| prior flat, tone negative | next_absret |   7 |       -0.009178 |      nan |       nan |             nan |
+| prior down, tone positive | fwd_xret_1  |   1 |        0.03503  |      nan |       nan |             nan |
+| prior down, tone positive | fwd_xret_5  |   1 |        0.0279   |      nan |       nan |             nan |
+| prior down, tone positive | fwd_xret_20 |   1 |        0.006382 |      nan |       nan |             nan |
+| prior down, tone positive | next_absret |   1 |        0.006128 |      nan |       nan |             nan |
+| prior down, tone negative | fwd_xret_1  |   3 |        0.009905 |      nan |       nan |             nan |
+| prior down, tone negative | fwd_xret_5  |   3 |       -0.04657  |      nan |       nan |             nan |
+| prior down, tone negative | fwd_xret_20 |   3 |       -0.1639   |      nan |       nan |             nan |
+| prior down, tone negative | next_absret |   3 |       -0.0115   |      nan |       nan |             nan |
+
+## 10. Locked hold-out
 
 Evaluated once with `--final`. Everything above was decided without it.
 

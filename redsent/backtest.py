@@ -56,13 +56,21 @@ def target_weights(day: pd.DataFrame, signal: str, quantile: float, min_names: i
     return w
 
 
-def run_rule(panel: pd.DataFrame, plan: pd.DataFrame, cfg: BacktestConfig) -> pd.DataFrame:
+def run_rule(panel: pd.DataFrame, plan: pd.DataFrame, cfg: BacktestConfig,
+             execution: str = "moc", contributions: list | None = None) -> pd.DataFrame:
     """Trade the (date -> signal, direction) plan and return daily P&L.
 
     A missing next-day return (halt, delisting, bad data) is booked as 0 and
     counted in `missing`; it does not remove the name from the portfolio.
-    Turnover is measured against yesterday's weights *after* they drifted with
-    yesterday's returns, which is what you'd actually have to trade.
+    Turnover depends on how we trade:
+      * moc: we hold overnight, so we only trade the difference between today's
+        target and yesterday's weights *after* they drifted with yesterday's returns.
+      * next_open: every day starts and ends in cash, so we pay to open the whole
+        book at the open and to close it at the close, even if it's the same book
+        as yesterday. That's about 2.0 a day for a fully invested 50/50 book.
+
+    Pass a list as `contributions` to collect each position's P&L
+    (date, ticker, weight, return, pnl) for attribution.
     """
     by_day = {d: g for d, g in panel.groupby("date")}
     rets = panel.pivot_table(index="date", columns="ticker", values="next_ret", dropna=False)
@@ -77,8 +85,14 @@ def run_rule(panel: pd.DataFrame, plan: pd.DataFrame, cfg: BacktestConfig) -> pd
         missing = int(r.isna().sum())
         r = r.fillna(0.0)
         gross = float((w * r).sum()) if len(w) else 0.0
-        names = w.index.union(held.index)
-        turnover = float((w.reindex(names, fill_value=0) - held.reindex(names, fill_value=0)).abs().sum())
+        if execution == "next_open":
+            turnover = float(w.abs().sum() + (w * (1 + r)).abs().sum())
+        else:
+            names = w.index.union(held.index)
+            turnover = float((w.reindex(names, fill_value=0) - held.reindex(names, fill_value=0)).abs().sum())
+        if contributions is not None and len(w):
+            contributions.append(pd.DataFrame({"date": date, "ticker": w.index, "weight": w.values,
+                                               "ret": r.values, "pnl": (w * r).values}))
         cost = turnover * cfg.cost_bps / 1e4
         rows.append({"date": date, "signal": sig, "direction": direction, "n_names": len(w),
                      "missing": missing, "gross": gross, "turnover": turnover, "cost": cost,
@@ -136,7 +150,7 @@ def metrics(pnl: pd.Series, periods: int = 252) -> dict:
 
 
 def placebo_sharpes(panel: pd.DataFrame, plan: pd.DataFrame, cfg: BacktestConfig,
-                    n: int = 50, seed: int = 0) -> np.ndarray:
+                    n: int = 50, seed: int = 0, execution: str = "moc") -> np.ndarray:
     """Re-run the same plan with each day's signal shuffled across tickers.
 
     This is what 'no information' looks like with the same costs and turnover. If
@@ -149,6 +163,23 @@ def placebo_sharpes(panel: pd.DataFrame, plan: pd.DataFrame, cfg: BacktestConfig
         p = panel.copy()
         for s in sigs:
             p[s] = p.groupby("date")[s].transform(lambda x: rng.permutation(x.values))
-        res = run_rule(p, plan, cfg)
+        res = run_rule(p, plan, cfg, execution)
         out.append(metrics(res["net"]).get("sharpe", np.nan) if len(res) else np.nan)
     return np.array(out)
+
+
+def attribution(contribs: list, top: int = 10) -> dict:
+    """Where did the P&L come from? By ticker, by side, and from the best days."""
+    if not contribs:
+        return {}
+    c = pd.concat(contribs, ignore_index=True)
+    c["side"] = np.where(c["weight"] > 0, "long", "short")
+    total = c["pnl"].sum()
+    by_ticker = (c.groupby("ticker")["pnl"].agg(["sum", "count"])
+                 .rename(columns={"sum": "pnl", "count": "days_held"})
+                 .sort_values("pnl", ascending=False))
+    by_ticker["share_of_total"] = by_ticker["pnl"] / total if total else np.nan
+    by_side = c.groupby("side")["pnl"].sum().to_frame("pnl")
+    daily = c.groupby("date")["pnl"].sum().sort_values(ascending=False)
+    return {"total": total, "by_ticker": by_ticker.reset_index(), "by_side": by_side.reset_index(),
+            "top_days_share": daily.head(top).sum() / total if total else np.nan, "n_days": len(daily)}

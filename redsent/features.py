@@ -18,32 +18,58 @@ import pandas as pd
 MARKET_TZ = "America/New_York"
 
 
-def session_closes(trading_days: pd.DatetimeIndex) -> pd.DatetimeIndex:
-    """UTC timestamp of each session's close, including NYSE early closes (1pm ET).
+def _session_times(trading_days: pd.DatetimeIndex, which: str) -> pd.DatetimeIndex:
+    """UTC open or close of each session, with NYSE early closes.
 
-    Uses the `exchange_calendars` package when installed; otherwise assumes 4pm ET.
+    Uses the `exchange_calendars` package when installed; otherwise assumes
+    9:30am / 4pm ET.
     """
     days = pd.DatetimeIndex(trading_days).normalize()
-    default = (days.tz_localize(MARKET_TZ) + pd.Timedelta(hours=16)).tz_convert("UTC")
+    hours = pd.Timedelta(hours=16) if which == "close" else pd.Timedelta(hours=9, minutes=30)
+    default = (days.tz_localize(MARKET_TZ) + hours).tz_convert("UTC")
     try:
         import exchange_calendars as xc
     except ImportError:
         return default
-    sched = xc.get_calendar("XNYS").schedule["close"]
+    sched = xc.get_calendar("XNYS").schedule[which]
     vals = [sched[d] if d in sched.index else dflt for d, dflt in zip(days, default)]
     return pd.DatetimeIndex(vals).tz_convert("UTC")
 
 
+def session_closes(trading_days: pd.DatetimeIndex) -> pd.DatetimeIndex:
+    return _session_times(trading_days, "close")
+
+
+def info_cutoffs(trading_days: pd.DatetimeIndex, cutoff_minutes: int = 30,
+                 execution: str = "moc") -> pd.DatetimeIndex:
+    """The last moment information can count for the decision labelled with each day.
+
+    * moc:       we trade at day t's close, so the cutoff is `cutoff_minutes`
+                 before that close.
+    * next_open: the row for day t trades day t+1 from open to close, so the
+                 cutoff is `cutoff_minutes` before day t+1's OPEN. Overnight and
+                 pre-market posts count; that's the point of this execution style.
+    """
+    days = pd.DatetimeIndex(trading_days).normalize()
+    lag = pd.Timedelta(minutes=cutoff_minutes)
+    if execution == "moc":
+        return session_closes(days) - lag
+    if execution == "next_open":
+        nxt = days[1:].append(pd.DatetimeIndex([days[-1] + pd.offsets.BDay(1)]))
+        return _session_times(nxt, "open") - lag
+    raise ValueError(execution)
+
+
 def assign_trading_day(created_utc: pd.Series, trading_days: pd.DatetimeIndex,
-                       cutoff_minutes: int = 30) -> pd.Series:
+                       cutoff_minutes: int = 30, execution: str = "moc") -> pd.Series:
     """Map each timestamp to the first trading day whose *information cutoff* is after it.
 
-    The cutoff is `cutoff_minutes` before that day's close. Real orders to trade
-    at the close (market-on-close) must be in by about 3:50pm, and the pipeline needs
-    time to fetch, score and decide, so a post at 3:59pm can't count for today.
-    With cutoff_minutes=30 a post at 3:45pm on a normal day counts for tomorrow.
+    For "moc" the cutoff is `cutoff_minutes` before that day's close. Real orders
+    to trade at the close (market-on-close) must be in by about 3:50pm, and the
+    pipeline needs time to fetch, score and decide, so a post at 3:59pm can't
+    count for today. For "next_open" see `info_cutoffs`.
     """
-    cutoffs = session_closes(trading_days) - pd.Timedelta(minutes=cutoff_minutes)
+    cutoffs = info_cutoffs(trading_days, cutoff_minutes, execution)
     t = pd.to_datetime(created_utc, unit="s", utc=True)
     idx = cutoffs.searchsorted(t, side="right")   # first cutoff strictly after the post
     out = pd.Series(pd.NaT, index=created_utc.index, dtype="datetime64[ns]")
@@ -96,6 +122,8 @@ def daily_features(mentions: pd.DataFrame, trading_days: pd.DatetimeIndex,
         "sent_mean": g["sentiment"].mean(),
         "sent_weighted": g["ws"].sum() / g["w"].sum(),
         "bull_share": g["sentiment"].apply(lambda s: (s > 0.05).mean()),
+        # Disagreement: how spread out opinions are. Needs at least 3 mentions.
+        "sent_std": g["sentiment"].std().where(g.size() >= 3),
     })
 
     grid = pd.MultiIndex.from_product(
