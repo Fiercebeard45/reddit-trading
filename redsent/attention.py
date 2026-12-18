@@ -8,7 +8,8 @@ attention measure should work just as well. These two are free:
   rate-limited, so results are cached and requests are spaced out).
 
 Both are reported per calendar day in UTC. A UTC day ends at 7-8pm New York
-time, after the 4pm close, so a day's value is assigned to the NEXT trading day.
+time, after the 4pm close, so with "moc" execution a day's value is assigned to
+the NEXT trading day. With "next_open" it is in time for the next morning's open.
 Otherwise we'd use evening attention to "predict" a close that already happened.
 """
 
@@ -149,7 +150,8 @@ def fetch_trends(tickers: list[str], start: str, end: str, cache_dir: Path,
 
 
 def attention_features(raw: pd.DataFrame, value: str, trading_days: pd.DatetimeIndex,
-                       name: str, z_window: int = 20) -> pd.DataFrame:
+                       name: str, z_window: int = 20, execution: str = "moc",
+                       cutoff_minutes: int = 30) -> pd.DataFrame:
     """Map UTC days to the next trading day and compute an abnormal-attention z-score.
 
     Several calendar days can land on one trading day (a weekend rolls into
@@ -161,7 +163,7 @@ def attention_features(raw: pd.DataFrame, value: str, trading_days: pd.DatetimeI
     # Last second of each UTC day, as epoch seconds (unit-agnostic: pandas may store us or ns).
     end = pd.to_datetime(r["day"]) + pd.Timedelta(days=1)
     end_of_day_utc = (end - pd.Timestamp("1970-01-01")) // pd.Timedelta(seconds=1) - 1
-    r["date"] = assign_trading_day(end_of_day_utc, trading_days)
+    r["date"] = assign_trading_day(end_of_day_utc, trading_days, cutoff_minutes, execution)
     r = r.dropna(subset=["date"]).groupby(["date", "ticker"], as_index=False)[value].mean()
     r = r.sort_values(["ticker", "date"])
     logv = np.log1p(r[value].clip(lower=0))

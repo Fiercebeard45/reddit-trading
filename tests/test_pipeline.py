@@ -137,3 +137,45 @@ def test_attention_day_maps_to_next_trading_day():
     b = attention_features(raw2, "views", days, "wiki").set_index("date")["wiki_z"]
     assert b[pd.Timestamp("2024-01-23")] > 5                # shows up Tuesday
     assert b[pd.Timestamp("2024-01-22")] < 5                # not Monday
+
+
+def test_next_open_pays_full_round_trip_every_day():
+    dates = pd.bdate_range("2024-01-01", periods=3)
+    panel = pd.DataFrame({"date": dates.repeat(4), "ticker": list("ABCD") * 3,
+                          "s": [1.0, 2.0, 3.0, 4.0] * 3, "next_ret": 0.0})
+    cfg = BacktestConfig(quantile=0.25, min_names=4, cost_bps=10)
+    plan = backtest.fixed_plan(panel, "s")
+    moc = backtest.run_rule(panel, plan, cfg, "moc")
+    nxo = backtest.run_rule(panel, plan, cfg, "next_open")
+    # Same book every day: holding overnight costs nothing after day 1,
+    # but opening and closing it every day costs 2x the book each day.
+    assert moc["turnover"].iloc[1:].sum() == pytest.approx(0.0)
+    assert nxo["turnover"].tolist() == pytest.approx([2.0, 2.0, 2.0])
+
+
+def test_next_open_counts_overnight_posts():
+    days = pd.bdate_range("2024-01-01", periods=5)          # Mon .. Fri
+    et = lambda s: pd.Timestamp(s, tz="America/New_York").tz_convert("UTC").timestamp()
+    posts = pd.Series([et("2024-01-02 20:00"), et("2024-01-03 08:45"), et("2024-01-03 09:15")]).astype(int)
+    got = assign_trading_day(posts, days, cutoff_minutes=30, execution="next_open")
+    # Row "Tue" trades Wed open->close; Tue evening and Wed 8:45am posts count for it.
+    assert got.tolist()[:2] == [pd.Timestamp("2024-01-02")] * 2
+    assert got.iloc[2] == pd.Timestamp("2024-01-03")      # after the 9:00 cutoff -> next row
+
+
+def test_events_are_deduplicated():
+    from redsent.events import find_events
+    d = pd.bdate_range("2024-01-01", periods=30)
+    p = pd.DataFrame({"date": d, "ticker": "A", "mentions": 50, "mentions_z": 0.0})
+    p.loc[[10, 11, 13, 20], "mentions_z"] = 4.0
+    ev = find_events(p)
+    assert ev.loc[ev["event"], "date"].tolist() == [d[10], d[20]]
+
+
+def test_ladder_finds_attention_predicting_volume(synthetic_panel):
+    # In the synthetic world volume rises with attention, so Reddit attention
+    # should add to the market-only model for tomorrow's abnormal volume.
+    from redsent.models import run_ladder
+    res = run_ladder(synthetic_panel, ["next_abnvol"], [], 60, 20).set_index("model")
+    assert res.loc["M2 +attention", "ic_vs_M1"] > 0
+    assert res.loc["M2 +attention", "p_vs_M1"] < 0.01

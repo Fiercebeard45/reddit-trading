@@ -231,10 +231,37 @@ moving posts from the last 30 minutes before the close to the next day made it
 vanish (p = 0.82). **A result that depends on details like that was never
 real.** Checking robustness to reasonable changes is a test in its own right.
 
-Directions that might still work, roughly in order of promise: longer horizons
-(3-5 days), market-adjusted returns, volatility or volume rather than direction
-as the target, smaller and more retail-heavy stocks, event studies around large
-attention spikes, and slower rebalancing to cut costs.
+Step 10's tests (below) then showed that market data alone predicts the size of
+tomorrow's move well and Reddit adds nothing to it. Reddit attention does add a
+little to predicting tomorrow's trading volume, which is real but small.
+
+## Step 10. Ask whether it beats what the market already tells you
+
+`models.py`, `events.py`
+
+A Reddit signal that "predicts" something is only useful if price and volume
+data didn't already predict it. A stock that just jumped 15% on huge volume is
+both talked about *and* likely to stay volatile. So the real test is a ladder of
+otherwise identical models:
+
+1. M0: random predictions (the floor).
+2. M1: market data only (past returns, volatility, volume, range).
+3. M2-M5: M1 plus Reddit attention, sentiment, both, then Wikipedia and Trends.
+
+Each is a walk-forward ridge regression on daily ranks. The number that matters
+is `ic_vs_M1`: how much better the model with Reddit is than M1 on the same days.
+
+The same ladder works for targets other than direction: tomorrow's absolute
+return, its high-low range, and its abnormal volume. Retail attention may say
+more about *how much* a stock will move or trade than about which way.
+
+An **event study** looks only at extreme days (here: abnormal mentions of 3+
+standard deviations and 20+ mentions) and follows the stock for 1 to 20 days.
+Events cluster in time, so confidence intervals come from resampling whole
+months, and small groups get no interval at all.
+
+Finally, **attribute the P&L**. If most of a backtest's profit came from ten days
+or one ticker, you have an anecdote, not a strategy.
 
 ## What the research generally finds
 

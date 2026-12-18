@@ -58,6 +58,12 @@ def make_synthetic(tickers: list[str], start: str = "2024-01-01", days: int = 40
     # Split each day's move: ~40% happens overnight (in the open), the rest intraday.
     prev = close.shift(1).fillna(100.0)
     open_ = prev * (1 + 0.4 * pd.DataFrame(ret, index=dates, columns=tickers))
+    rng2 = np.random.default_rng(seed + 1)     # separate stream: keeps posts identical to older versions
+    wiggle = pd.DataFrame(np.abs(rng2.normal(0, 0.008, (T, n))), index=dates, columns=tickers)
+    high = np.maximum(open_, close) * (1 + wiggle)
+    low = np.minimum(open_, close) * (1 - wiggle)
+    # Volume rises with attention, like real meme-stock days.
+    volume = pd.DataFrame(1e6 * np.exp(0.5 * attn + rng2.normal(0, 0.3, (T, n))), index=dates, columns=tickers)
 
     closes_utc = (dates.tz_localize(MARKET_TZ) + pd.Timedelta(hours=16)).tz_convert("UTC")
     rows = []
@@ -83,4 +89,4 @@ def make_synthetic(tickers: list[str], start: str = "2024-01-01", days: int = 40
                     "score": int(rng.lognormal(1.5, 1.2)), "kind": "post",
                 })
                 pid += 1
-    return pd.DataFrame(rows), {"open": open_, "close": close}
+    return pd.DataFrame(rows), {"open": open_, "high": high, "low": low, "close": close, "volume": volume}

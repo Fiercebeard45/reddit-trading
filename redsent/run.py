@@ -18,7 +18,10 @@ import pandas as pd
 
 from . import analysis, backtest
 from .config import DEFAULT_SUBREDDITS, DEFAULT_TICKERS, BacktestConfig
+from .events import event_study
 from .features import assign_trading_day, daily_features, explode_mentions
+from .market import VOL_TARGETS, market_panel
+from .models import run_ladder
 from .prices import fetch_prices, to_returns
 from .sentiment import get_scorer
 from .tickers import TickerTagger
@@ -33,10 +36,18 @@ def build_panel(posts: pd.DataFrame, prices: dict, tickers: list[str], scorer_na
     print(f"      {len(m):,} ticker mentions")
     print(f"[3/6] scoring sentiment with {scorer_name} ...")
     m["sentiment"] = get_scorer(scorer_name).score(m["text"].tolist())
-    m["date"] = assign_trading_day(m["created_utc"], close.index, cutoff_minutes)
+    m["date"] = assign_trading_day(m["created_utc"], close.index, cutoff_minutes, execution)
     feats = daily_features(m, close.index, tickers)
+    feats["mentions_log"] = np.log1p(feats["mentions"])
     rets = to_returns(close, prices.get("open"), execution)
     panel = feats.merge(rets, on=["date", "ticker"], how="left")
+    if all(k in prices for k in ("high", "low", "volume")):
+        panel = panel.merge(market_panel(prices), on=["date", "ticker"], how="left")
+    # Market-adjusted next-day return: minus SPY's return over the same holding
+    # period (or the average ticker's, if SPY isn't in the universe).
+    bench = (panel.loc[panel["ticker"] == "SPY"].set_index("date")["next_ret"]
+             if "SPY" in tickers else panel.groupby("date")["next_ret"].mean())
+    panel["next_xret"] = panel["next_ret"] - panel["date"].map(bench)
     return panel, m
 
 
@@ -113,18 +124,21 @@ def main(argv=None):
         if "wiki" in args.attention:
             print("      fetching Wikipedia page views ...")
             raw = att.fetch_wikipedia(tickers, args.start, args.end, cache / "attention")
-            panel = panel.merge(att.attention_features(raw, "wiki_views", close.index, "wiki"),
+            panel = panel.merge(att.attention_features(raw, "wiki_views", close.index, "wiki",
+                                                         execution=args.execution, cutoff_minutes=args.cutoff_minutes),
                                 on=["date", "ticker"], how="left")
             extra.append("wiki_z")
         if "trends" in args.attention:
             print("      fetching Google Trends (slow: Google rate-limits) ...")
             raw = att.fetch_trends(tickers, args.start, args.end, cache / "attention")
-            panel = panel.merge(att.attention_features(raw, "trends", close.index, "trends"),
+            panel = panel.merge(att.attention_features(raw, "trends", close.index, "trends",
+                                                         execution=args.execution, cutoff_minutes=args.cutoff_minutes),
                                 on=["date", "ticker"], how="left")
             extra.append("trends_z")
-    # Prices were fetched a week past the end so the last day has a next-day return;
-    # trim the panel back to the study period.
-    panel = panel[panel["date"] < study_end].reset_index(drop=True)
+    # Prices were fetched with padding on both sides (rolling features need history,
+    # the last day needs a next-day return); trim the panel back to the study period.
+    study_start = pd.Timestamp(args.start) if args.source != "synthetic" else close.index[0]
+    panel = panel[(panel["date"] >= study_start) & (panel["date"] < study_end)].reset_index(drop=True)
     panel.to_csv(out / "panel.csv.gz", index=False)
     # Statistical tests need a realised return. The backtest does NOT drop missing
     # returns (that would tell it in advance which names can be traded tomorrow).
@@ -135,7 +149,9 @@ def main(argv=None):
 
     # ---- 2. split --------------------------------------------------------
     dates = np.sort(panel["date"].unique())
-    cut = dates[int(len(dates) * (1 - args.holdout))]
+    # --holdout 0 treats the whole period as development data.
+    cut_i = int(len(dates) * (1 - args.holdout))
+    cut = dates[cut_i] if cut_i < len(dates) else dates[-1] + np.timedelta64(1, "D")
     dev_panel, hold_panel = panel[panel["date"] < cut], panel[panel["date"] >= cut]
     ins, hold = labelled[labelled["date"] < cut], labelled[labelled["date"] >= cut]
     print(f"[4/6] developing on {dev_panel['date'].nunique()} days; "
@@ -154,7 +170,7 @@ def main(argv=None):
     # ---- 3. backtest (development period only) ----------------------------
     print("[5/6] walk-forward backtest ...")
     plan = backtest.walk_forward_plan(dev_panel, cfg)
-    wf = backtest.run_rule(dev_panel, plan, cfg)
+    wf = backtest.run_rule(dev_panel, plan, cfg, args.execution)
     wf_metrics = {"net": backtest.metrics(wf["net"]), "gross": backtest.metrics(wf["gross"])} if len(wf) else {}
     if len(wf):
         wf.to_csv(out / "walk_forward_pnl.csv")
@@ -169,21 +185,54 @@ def main(argv=None):
             cost_rows.append({"cost_bps": bps, "ann_return": m["ann_return"], "sharpe": m["sharpe"],
                               "max_drawdown": m["max_drawdown"]})
     cost_table = pd.DataFrame(cost_rows)
-    placebo = backtest.placebo_sharpes(dev_panel, plan, cfg, n=args.placebos) if len(wf) and args.placebos else np.array([])
+    placebo = backtest.placebo_sharpes(dev_panel, plan, cfg, n=args.placebos, execution=args.execution) if len(wf) and args.placebos else np.array([])
     fixed_rows = []
     for s in cfg.candidate_signals:
-        r = backtest.run_rule(dev_panel, backtest.fixed_plan(dev_panel, s), cfg)
+        r = backtest.run_rule(dev_panel, backtest.fixed_plan(dev_panel, s), cfg, args.execution)
         if len(r):
             fixed_rows.append({"signal": s, **{f"gross_{k}": v for k, v in backtest.metrics(r["gross"]).items() if k in ("sharpe", "ann_return")},
                                **{f"net_{k}": v for k, v in backtest.metrics(r["net"]).items() if k in ("sharpe", "ann_return", "max_drawdown")}})
     fixed = pd.DataFrame(fixed_rows)
+
+    # Where did the hindsight P&L come from? Attribution for the best fixed signal,
+    # and every fixed signal again without the two biggest meme stocks.
+    print("      attribution, model ladder, event study ...")
+    attr_sig = fixed.loc[fixed["gross_sharpe"].idxmax(), "signal"] if not fixed.empty else None
+    attr = {}
+    if attr_sig:
+        contribs = []
+        backtest.run_rule(dev_panel, backtest.fixed_plan(dev_panel, attr_sig), cfg, args.execution, contribs)
+        attr = backtest.attribution(contribs)
+    memes = [t for t in ("GME", "AMC") if t in tickers]
+    no_meme_rows = []
+    if memes:
+        dp = dev_panel[~dev_panel["ticker"].isin(memes)]
+        for s_ in cfg.candidate_signals:
+            r = backtest.run_rule(dp, backtest.fixed_plan(dp, s_), cfg, args.execution)
+            if len(r):
+                g, n_ = backtest.metrics(r["gross"]), backtest.metrics(r["net"])
+                no_meme_rows.append({"signal": s_, "gross_ann_return": g["ann_return"], "gross_sharpe": g["sharpe"],
+                                     "net_ann_return": n_["ann_return"], "net_sharpe": n_["sharpe"]})
+    no_meme = pd.DataFrame(no_meme_rows)
+
+    # Model ladder: does Reddit add to market data, for direction and for size of move?
+    has_market = "ret_5d" in dev_panel.columns
+    lad = (run_ladder(dev_panel, ["next_xret"] + VOL_TARGETS, extra, cfg.train_days, cfg.test_days)
+           if has_market else pd.DataFrame())
+    if not lad.empty:
+        lad.to_csv(out / "model_ladder.csv", index=False)
+
+    # Extreme-attention event study (development period).
+    ev_table, ev_summary = event_study(dev_panel) if has_market else (pd.DataFrame(), pd.DataFrame())
+    if len(ev_table):
+        ev_table.to_csv(out / "events.csv", index=False)
 
     # ---- 4. locked hold-out ------------------------------------------------
     if args.final:
         ic_hold = analysis.ic_summary(hold, signals, "next_ret")
         fm_hold = analysis.fama_macbeth(hold, fm_cols)
         full_plan = backtest.walk_forward_plan(panel, cfg)       # training may use dev days
-        wf_hold = backtest.run_rule(panel, full_plan[full_plan.index >= cut], cfg)
+        wf_hold = backtest.run_rule(panel, full_plan[full_plan.index >= cut], cfg, args.execution)
         hold_metrics = {"net": backtest.metrics(wf_hold["net"]), "gross": backtest.metrics(wf_hold["gross"])} if len(wf_hold) else {}
         final_section = f"""Evaluated once with `--final`. Everything above was decided without it.
 
@@ -218,10 +267,11 @@ Walk-forward backtest on the hold-out days:
     report = f"""# Results: `{name}`
 
 Source: **{args.source}**{f" (planted edge = {args.edge})" if args.source == "synthetic" else ""}. Scorer: **{args.scorer}**.
-Execution: **{args.execution}** ({exec_text}); posts count for a day only if written
-{args.cutoff_minutes} minutes before that day's close (NYSE calendar, early closes included).
+Execution: **{args.execution}** ({exec_text}); posts count only if written
+{args.cutoff_minutes} minutes before {"that day's close" if args.execution == "moc" else "the next day's open (overnight posts included)"}
+(NYSE calendar, early closes included).
 {len(posts):,} posts/comments, {len(mentions):,} ticker mentions, {len(tickers)} tickers,
-{len(dates)} trading days. Development period ends {pd.Timestamp(cut).date()}; the rest is locked.
+{len(dates)} trading days. {f"Development period ends {pd.Timestamp(cut).date()}; the rest is locked." if args.holdout > 0 else "The whole period is development data (no hold-out)."}
 
 All sections except the last use the development period only.
 
@@ -284,7 +334,46 @@ Placebo (signal shuffled across tickers each day, {len(placebo)} runs): real net
 
 {fmt(fixed)}
 
-## 7. Locked hold-out
+## 7. Where the hindsight P&L came from
+
+Attribution for the fixed `{attr_sig}` strategy above (gross, development period).
+Total gross P&L {attr.get("total", float("nan")):.3f}; the best 10 of {attr.get("n_days", 0)} days
+contributed **{attr.get("top_days_share", float("nan")):.0%}** of it.
+
+{fmt(attr.get("by_side"))}
+
+Top and bottom tickers:
+
+{fmt(pd.concat([attr["by_ticker"].head(5), attr["by_ticker"].tail(5)]) if attr else None)}
+
+Every fixed signal again **without {", ".join(memes) or "meme stocks"}**:
+
+{fmt(no_meme)}
+
+## 8. Does Reddit add to market data? (model ladder)
+
+Walk-forward ridge on daily ranks, refit every {cfg.test_days} days on the previous
+{cfg.train_days}. `mean_ic` is the out-of-sample rank correlation of predictions with the
+target. `ic_vs_M1` is the improvement over the market-only model on the same days, with
+a Newey-West t-stat. Targets: `next_xret` market-adjusted next-day return;
+`next_absret` size of tomorrow's move; `next_range` tomorrow's high-low range;
+`next_abnvol` tomorrow's volume vs its 20-day norm.
+
+{fmt(lad)}
+
+## 9. Extreme-attention events
+
+Event: `mentions_z >= 3` and at least 20 mentions, no repeat within 5 days.
+{len(ev_table)} events. Outcomes are event minus the same ticker's non-event average
+(same prior-move bucket); 95% intervals from a bootstrap over calendar months.
+
+{fmt(ev_summary[ev_summary["group"] == "all events"]) if not ev_summary.empty else "_(none)_"}
+
+By prior 5-day move and tone (intervals only for groups with 10+ events across 4+ months):
+
+{fmt(ev_summary[(ev_summary["group"] != "all events") & ev_summary["outcome"].isin(["fwd_xret_1", "fwd_xret_5", "fwd_xret_20", "next_absret"])]) if not ev_summary.empty else "_(none)_"}
+
+## 10. Locked hold-out
 
 {final_section}
 """
