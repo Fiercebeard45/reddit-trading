@@ -114,3 +114,38 @@ def granger_tests(panel: pd.DataFrame, signal: str, maxlag: int = 2, min_obs: in
     if not res.empty:
         res["q_bh"] = benjamini_hochberg(res["min_p"].values)
     return res.sort_values("min_p").reset_index(drop=True) if not res.empty else res
+
+
+def fama_macbeth(panel: pd.DataFrame, signals: list[str], target: str = "next_ret",
+                 min_names: int = 8) -> pd.DataFrame:
+    """Does each signal predict returns *holding the others fixed*?
+
+    Each day, regress the cross-sectional rank of tomorrow's return on the ranks
+    of all signals together (ranks scaled to -0.5..0.5, missing values set to the
+    middle). That gives one coefficient per signal per day. Average each over days
+    and t-test it. If Reddit sentiment keeps a significant coefficient next to the
+    attention measures, it carries information beyond "people are looking at this".
+    """
+    rows = []
+    for date, d in panel.groupby("date"):
+        d = d.dropna(subset=[target])
+        if len(d) < min_names:
+            continue
+        X = d[signals].rank(pct=True).sub(0.5).fillna(0.0)
+        if (X.std() == 0).any():
+            continue
+        y = d[target].rank(pct=True).sub(0.5)
+        Xc = np.column_stack([np.ones(len(X)), X.values])
+        beta, *_ = np.linalg.lstsq(Xc, y.values, rcond=None)
+        rows.append(dict(zip(["const", *signals], beta), date=date))
+    b = pd.DataFrame(rows).set_index("date") if rows else pd.DataFrame()
+    out = []
+    for s in signals:
+        if s not in b:
+            continue
+        x = b[s].dropna()
+        n = len(x)
+        t = x.mean() / (x.std(ddof=1) / np.sqrt(n)) if n > 2 and x.std() > 0 else np.nan
+        out.append({"signal": s, "days": n, "mean_coef": x.mean(), "t_stat": t,
+                    "p": 2 * stats.t.sf(abs(t), df=n - 1) if np.isfinite(t) else np.nan})
+    return pd.DataFrame(out)

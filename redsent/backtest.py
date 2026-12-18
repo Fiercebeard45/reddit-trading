@@ -9,7 +9,8 @@ Walk-forward:
   We never pick the signal using data we then trade on. The timeline is cut into
   blocks: look at the previous `train_days`, pick the candidate signal with the
   best average daily IC there (and its direction), then trade it for the next
-  `test_days`. Slide forward and repeat. The stitched-together test blocks are
+  `test_days`. The training window stops `purge_days` short of the first traded
+  day, because the most recent labels aren't known yet at decision time. Slide forward and repeat. The stitched-together test blocks are
   the only returns we report as "out of sample".
 
 Costs:
@@ -26,38 +27,63 @@ from .analysis import daily_ic
 from .config import BacktestConfig
 
 
+def _side(s: pd.Series, k: int) -> pd.Index:
+    """The k largest values of s. If the k-th and (k+1)-th are tied, the whole tied
+    group is left out, so the result never depends on sort order."""
+    desc = s.sort_values(ascending=False, kind="mergesort")
+    if len(desc) > k and desc.iloc[k - 1] == desc.iloc[k]:
+        return desc.index[desc > desc.iloc[k - 1]]
+    return desc.index[:k]
+
+
 def target_weights(day: pd.DataFrame, signal: str, quantile: float, min_names: int,
                    direction: float = 1.0) -> pd.Series:
+    """Equal-weight long the top `quantile`, short the bottom, 50% of capital per side.
+
+    Uses only the signal column, never returns, so which tickers are eligible can't
+    depend on what happens tomorrow.
+    """
     d = day[["ticker", signal]].dropna()
     if len(d) < min_names:
         return pd.Series(dtype=float)
     s = d.set_index("ticker")[signal] * direction
     k = max(1, int(round(len(s) * quantile)))
-    ranked = s.sort_values()
+    longs, shorts = _side(s, k), _side(-s, k)
     w = pd.Series(0.0, index=s.index)
-    w[ranked.index[-k:]] = 0.5 / k
-    w[ranked.index[:k]] = -0.5 / k
+    if len(longs) and len(shorts):
+        w[longs] = 0.5 / len(longs)
+        w[shorts] = -0.5 / len(shorts)
     return w
 
 
 def run_rule(panel: pd.DataFrame, plan: pd.DataFrame, cfg: BacktestConfig) -> pd.DataFrame:
-    """Trade the (date -> signal, direction) plan and return daily P&L."""
+    """Trade the (date -> signal, direction) plan and return daily P&L.
+
+    A missing next-day return (halt, delisting, bad data) is booked as 0 and
+    counted in `missing`; it does not remove the name from the portfolio.
+    Turnover is measured against yesterday's weights *after* they drifted with
+    yesterday's returns, which is what you'd actually have to trade.
+    """
     by_day = {d: g for d, g in panel.groupby("date")}
-    rets = panel.pivot_table(index="date", columns="ticker", values="next_ret")
-    prev = pd.Series(dtype=float)
+    rets = panel.pivot_table(index="date", columns="ticker", values="next_ret", dropna=False)
+    held = pd.Series(dtype=float)       # weights going into today, after drift
     rows = []
     for date, (sig, direction) in plan[["signal", "direction"]].iterrows():
         if date not in by_day:
             continue
         w = target_weights(by_day[date], sig, cfg.quantile, cfg.min_names, direction)
-        r = rets.loc[date].reindex(w.index).fillna(0.0) if len(w) else pd.Series(dtype=float)
+        r_all = rets.loc[date] if date in rets.index else pd.Series(dtype=float)
+        r = r_all.reindex(w.index)
+        missing = int(r.isna().sum())
+        r = r.fillna(0.0)
         gross = float((w * r).sum()) if len(w) else 0.0
-        allnames = w.index.union(prev.index)
-        turnover = float((w.reindex(allnames, fill_value=0) - prev.reindex(allnames, fill_value=0)).abs().sum())
+        names = w.index.union(held.index)
+        turnover = float((w.reindex(names, fill_value=0) - held.reindex(names, fill_value=0)).abs().sum())
         cost = turnover * cfg.cost_bps / 1e4
         rows.append({"date": date, "signal": sig, "direction": direction, "n_names": len(w),
-                     "gross": gross, "turnover": turnover, "cost": cost, "net": gross - cost})
-        prev = w
+                     "missing": missing, "gross": gross, "turnover": turnover, "cost": cost,
+                     "net": gross - cost})
+        held = (w * (1 + r) / (1 + gross)) if len(w) else w
     return pd.DataFrame(rows).set_index("date") if rows else pd.DataFrame()
 
 
@@ -66,11 +92,15 @@ def walk_forward_plan(panel: pd.DataFrame, cfg: BacktestConfig) -> pd.DataFrame:
     plan = []
     start = cfg.train_days
     while start < len(dates):
-        train = panel[(panel["date"] >= dates[start - cfg.train_days]) & (panel["date"] < dates[start])]
+        # Purge: the label of the last day before `start` (its next-day return) is only
+        # known at start's close, i.e. after we have to decide. So training data must
+        # end `cfg.purge_days` before the first trading day.
+        train = panel[(panel["date"] >= dates[start - cfg.train_days])
+                      & (panel["date"] < dates[start - cfg.purge_days])]
         best, best_ic = None, -np.inf
         for sig in cfg.candidate_signals:
             ic = daily_ic(train, sig, min_names=cfg.min_names)
-            if len(ic) < 10:
+            if len(ic) < cfg.min_ic_days:
                 continue
             if abs(ic.mean()) > best_ic:
                 best, best_ic, direction = sig, abs(ic.mean()), float(np.sign(ic.mean()) or 1.0)
@@ -91,7 +121,8 @@ def metrics(pnl: pd.Series, periods: int = 252) -> dict:
     if len(pnl) < 2:
         return {}
     equity = (1 + pnl).cumprod()
-    dd = equity / equity.cummax() - 1
+    with_start = pd.concat([pd.Series([1.0]), equity.reset_index(drop=True)])
+    dd = with_start / with_start.cummax() - 1     # include the starting capital
     sd = pnl.std(ddof=1)
     return {
         "days": len(pnl),

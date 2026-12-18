@@ -1,8 +1,12 @@
 # Results: `synthetic_edge`
 
 Source: **synthetic** (planted edge = 0.003). Scorer: **vader**.
+Execution: **moc** (order in before today's close, exit at tomorrow's close); posts count for a day only if written
+30 minutes before that day's close (NYSE calendar, early closes included).
 138,286 posts/comments, 129,040 ticker mentions, 30 tickers,
-400 trading days. In-sample ends 2025-01-27; the rest is the hold-out.
+401 trading days. Development period ends 2025-01-27; the rest is locked.
+
+All sections except the last use the development period only.
 
 ## 1. The trap: same-day vs next-day
 
@@ -11,118 +15,174 @@ usually large, because **price moves sentiment**. It is not tradable.
 
 | signal           | target   |   days |   mean_ic |   ic_std |   t_stat |         p |   pct_days_positive |      q_bh |
 |:-----------------|:---------|-------:|----------:|---------:|---------:|----------:|--------------------:|----------:|
-| sent_mean        | ret      |    279 |   0.2724  |   0.1722 |   26.42  | 8.642e-78 |              0.9427 | 5.185e-77 |
-| sent_weighted    | ret      |    279 |   0.264   |   0.1759 |   25.07  | 2.472e-73 |              0.9247 | 7.416e-73 |
-| sent_change      | ret      |    277 |   0.2301  |   0.1715 |   22.33  | 8.581e-64 |              0.9025 | 1.287e-63 |
-| mentions_z       | ret      |    275 |  -0.02749 |   0.1968 |   -2.316 | 0.0213    |              0.44   | 0.02556   |
-| attention_x_sent | ret      |    275 |   0.2648  |   0.1954 |   22.47  | 4.062e-64 |              0.9091 | 8.125e-64 |
-| mentions         | ret      |    279 |  -0.02319 |   0.2001 |   -1.936 | 0.05388   |              0.4373 | 0.05388   |
+| sent_mean        | ret      |    279 |   0.2708  |   0.1682 |   26.89  | 2.583e-79 |              0.9498 | 1.292e-78 |
+| sent_change      | ret      |    277 |   0.2277  |   0.1699 |   22.3   | 1.037e-63 |              0.917  | 2.592e-63 |
+| mentions_z       | ret      |    275 |  -0.02733 |   0.1952 |   -2.322 | 0.02099   |              0.4327 | 0.02624   |
+| attention_x_sent | ret      |    275 |   0.2632  |   0.1961 |   22.26  | 2.192e-63 |              0.9055 | 3.654e-63 |
+| mentions         | ret      |    279 |  -0.02387 |   0.1979 |   -2.014 | 0.04496   |              0.4229 | 0.04496   |
 
-Next-day IC (signal today vs return tomorrow), in-sample. This is what matters.
+Next-day IC (signal today vs the return a position opened today earns). This is what matters.
 
-| signal           | target   |   days |   mean_ic |   ic_std |   t_stat |         p |   pct_days_positive |      q_bh |
-|:-----------------|:---------|-------:|----------:|---------:|---------:|----------:|--------------------:|----------:|
-| sent_mean        | next_ret |    279 | 0.05912   |   0.182  |  5.427   | 1.25e-07  |              0.6272 | 7.502e-07 |
-| sent_weighted    | next_ret |    279 | 0.05441   |   0.1804 |  5.038   | 8.473e-07 |              0.6452 | 2.542e-06 |
-| sent_change      | next_ret |    277 | 0.03403   |   0.1907 |  2.97    | 0.003239  |              0.5415 | 0.006477  |
-| mentions_z       | next_ret |    275 | 0.0008777 |   0.1932 |  0.07536 | 0.94      |              0.4945 | 0.94      |
-| attention_x_sent | next_ret |    275 | 0.03164   |   0.1915 |  2.74    | 0.00655   |              0.5636 | 0.009825  |
-| mentions         | next_ret |    279 | 0.002297  |   0.1924 |  0.1994  | 0.8421    |              0.4982 | 0.94      |
+| signal           | target   |   days |    mean_ic |   ic_std |   t_stat |         p |   pct_days_positive |     q_bh |
+|:-----------------|:---------|-------:|-----------:|---------:|---------:|----------:|--------------------:|---------:|
+| sent_mean        | next_ret |    279 |  0.06018   |   0.1833 |  5.485   | 9.301e-08 |              0.6129 | 4.65e-07 |
+| sent_change      | next_ret |    277 |  0.03218   |   0.1898 |  2.821   | 0.005135  |              0.5451 | 0.01284  |
+| mentions_z       | next_ret |    275 | -0.0002031 |   0.1925 | -0.01749 | 0.9861    |              0.5055 | 0.9861   |
+| attention_x_sent | next_ret |    275 |  0.03072   |   0.1924 |  2.648   | 0.008567  |              0.5709 | 0.01428  |
+| mentions         | next_ret |    279 |  0.001295  |   0.1911 |  0.1132  | 0.91      |              0.5125 | 0.9861   |
 
 ## 2. Per-ticker tests and multiple comparisons
 
-180 (ticker, signal) tests. **8** have raw p < 0.05
-(about 9.0 would by pure chance). After Benjamini-Hochberg
+150 (ticker, signal) tests. **7** have raw p < 0.05
+(about 7.5 would by pure chance). After Benjamini-Hochberg
 correction, **0** survive at q < 0.05.
 
-| ticker   | signal           |   n |     rho |       p |   q_bh |   p_bonferroni |
-|:---------|:-----------------|----:|--------:|--------:|-------:|---------------:|
-| F        | sent_weighted    | 272 |  0.1491 | 0.01385 | 0.9019 |              1 |
-| NVDA     | attention_x_sent | 275 |  0.1472 | 0.01457 | 0.9019 |              1 |
-| F        | sent_mean        | 272 |  0.1305 | 0.03146 | 0.9019 |              1 |
-| MSFT     | sent_weighted    | 276 | -0.1286 | 0.03275 | 0.9019 |              1 |
-| NVDA     | sent_weighted    | 276 |  0.1232 | 0.04077 | 0.9019 |              1 |
-| NIO      | mentions_z       | 275 | -0.1215 | 0.04411 | 0.9019 |              1 |
-| AMC      | sent_weighted    | 279 |  0.1196 | 0.04596 | 0.9019 |              1 |
-| F        | sent_change      | 270 |  0.1206 | 0.04769 | 0.9019 |              1 |
-| NVDA     | sent_mean        | 276 |  0.1137 | 0.05914 | 0.9019 |              1 |
-| MSFT     | sent_change      | 274 | -0.1118 | 0.06457 | 0.9019 |              1 |
-| BABA     | attention_x_sent | 275 |  0.11   | 0.06847 | 0.9019 |              1 |
-| AMC      | mentions         | 280 |  0.1073 | 0.07308 | 0.9019 |              1 |
-| MSFT     | sent_mean        | 276 | -0.1067 | 0.07678 | 0.9019 |              1 |
-| AMC      | sent_mean        | 279 |  0.1056 | 0.07834 | 0.9019 |              1 |
-| GME      | sent_mean        | 276 |  0.1056 | 0.0798  | 0.9019 |              1 |
+| ticker   | signal           |   n |      rho |       p |   q_bh |   p_bonferroni |
+|:---------|:-----------------|----:|---------:|--------:|-------:|---------------:|
+| NVDA     | attention_x_sent | 275 |  0.146   | 0.01542 | 0.9402 |              1 |
+| F        | sent_mean        | 272 |  0.1368  | 0.02408 | 0.9402 |              1 |
+| F        | sent_change      | 270 |  0.1272  | 0.03675 | 0.9402 |              1 |
+| NVDA     | sent_mean        | 276 |  0.1256  | 0.03701 | 0.9402 |              1 |
+| NIO      | mentions_z       | 275 | -0.1254  | 0.03766 | 0.9402 |              1 |
+| MSFT     | sent_mean        | 276 | -0.1239  | 0.03975 | 0.9402 |              1 |
+| MSFT     | sent_change      | 274 | -0.1187  | 0.0496  | 0.9402 |              1 |
+| AMC      | sent_mean        | 279 |  0.1122  | 0.06133 | 0.9402 |              1 |
+| GME      | sent_mean        | 276 |  0.106   | 0.07879 | 0.9402 |              1 |
+| AMC      | mentions         | 280 |  0.1048  | 0.07987 | 0.9402 |              1 |
+| LCID     | mentions         | 280 | -0.1018  | 0.08906 | 0.9402 |              1 |
+| SMCI     | attention_x_sent | 275 |  0.1015  | 0.09283 | 0.9402 |              1 |
+| NIO      | mentions         | 280 | -0.1002  | 0.0941  | 0.9402 |              1 |
+| BABA     | sent_mean        | 277 |  0.09759 | 0.1051  | 0.9402 |              1 |
+| SMCI     | sent_mean        | 276 |  0.09636 | 0.1102  | 0.9402 |              1 |
 
-## 3. Granger causality for `sent_mean` (best in-sample signal)
+## 3. Granger causality for `sent_mean` (best development-period signal)
 
 | ticker   | signal    |   n |    min_p |    q_bh |
 |:---------|:----------|----:|---------:|--------:|
-| INTC     | sent_mean | 279 | 0.003049 | 0.09148 |
-| NIO      | sent_mean | 279 | 0.03024  | 0.4536  |
-| GME      | sent_mean | 279 | 0.06084  | 0.6084  |
-| MSFT     | sent_mean | 279 | 0.1012   | 0.6288  |
-| F        | sent_mean | 279 | 0.1539   | 0.6288  |
-| AMC      | sent_mean | 279 | 0.1708   | 0.6288  |
-| NFLX     | sent_mean | 279 | 0.1875   | 0.6288  |
-| LCID     | sent_mean | 279 | 0.1947   | 0.6288  |
-| BABA     | sent_mean | 279 | 0.2021   | 0.6288  |
-| AAPL     | sent_mean | 279 | 0.212    | 0.6288  |
+| INTC     | sent_mean | 279 | 0.001924 | 0.05772 |
+| NIO      | sent_mean | 279 | 0.04045  | 0.5775  |
+| GME      | sent_mean | 279 | 0.05775  | 0.5775  |
+| MSFT     | sent_mean | 279 | 0.0797   | 0.5953  |
+| AMC      | sent_mean | 279 | 0.09921  | 0.5953  |
+| F        | sent_mean | 279 | 0.1286   | 0.6429  |
+| NVDA     | sent_mean | 279 | 0.1557   | 0.6672  |
+| BABA     | sent_mean | 279 | 0.1783   | 0.6687  |
+| NFLX     | sent_mean | 279 | 0.2203   | 0.6706  |
+| AAPL     | sent_mean | 279 | 0.2343   | 0.6706  |
 
-## 4. Hold-out check (touched once)
+## 4. Does Reddit sentiment add anything beyond attention?
 
-| signal           | target   |   days |   mean_ic |   ic_std |   t_stat |        p |   pct_days_positive |    q_bh |
-|:-----------------|:---------|-------:|----------:|---------:|---------:|---------:|--------------------:|--------:|
-| sent_mean        | next_ret |    120 |  0.04657  |   0.1825 |   2.795  | 0.006057 |              0.6    | 0.03372 |
-| sent_weighted    | next_ret |    120 |  0.04431  |   0.1885 |   2.575  | 0.01124  |              0.6    | 0.03372 |
-| sent_change      | next_ret |    120 |  0.03277  |   0.1731 |   2.073  | 0.0403   |              0.5917 | 0.0806  |
-| mentions_z       | next_ret |    120 |  0.01155  |   0.1929 |   0.6562 | 0.513    |              0.525  | 0.6156  |
-| attention_x_sent | next_ret |    120 |  0.02749  |   0.1895 |   1.589  | 0.1147   |              0.6    | 0.172   |
-| mentions         | next_ret |    120 | -0.003049 |   0.1962 |  -0.1702 | 0.8651   |              0.475  | 0.8651  |
+Daily cross-sectional regression of tomorrow's return rank on all of these at
+once (Fama-MacBeth). Each coefficient is that signal's effect *holding the others
+fixed*. If `sent_mean` stays significant next to the attention measures, Reddit
+tone carries information that plain attention doesn't.
+
+| signal     |   days |   mean_coef |   t_stat |         p |
+|:-----------|-------:|------------:|---------:|----------:|
+| sent_mean  |    275 |    0.06192  |   5.51   | 8.271e-08 |
+| mentions_z |    275 |    0.004828 |   0.4074 | 0.6841    |
 
 ## 5. Walk-forward backtest
 
 Long top 20% / short bottom 20%, daily rebalance,
-10 bps cost per unit turnover, train 120 days / trade 20 days.
-Average daily turnover: 1.42 (1.0 = replacing half the book every day).
+10 bps cost per unit turnover, train 60 days (purged 1 day) / trade 20 days.
+Average daily turnover: 1.41 (1.0 = replacing half the book every day).
 
 ```
 {
   "net": {
-    "days": 280,
-    "total_return": 0.014769693158311448,
-    "ann_return": 0.013282960123016885,
-    "ann_vol": 0.0925496968919878,
-    "sharpe": 0.1886915051607032,
-    "max_drawdown": -0.06803065119880503,
-    "hit_rate": 0.48928571428571427
+    "days": 220,
+    "total_return": 0.017435919836418456,
+    "ann_return": 0.019997254754202,
+    "ann_vol": 0.08928366880087751,
+    "sharpe": 0.2662015076896278,
+    "max_drawdown": -0.08356445053628625,
+    "hit_rate": 0.5
   },
   "gross": {
-    "days": 280,
-    "total_return": 0.5111676118244857,
-    "ann_return": 0.45004464323474513,
-    "ann_vol": 0.09236938647287841,
-    "sharpe": 4.071839772576066,
-    "max_drawdown": -0.03888836574285304,
-    "hit_rate": 0.5928571428571429
+    "days": 220,
+    "total_return": 0.38803385999055284,
+    "ann_return": 0.4558371469775755,
+    "ann_vol": 0.08957506391196637,
+    "sharpe": 4.240556555826605,
+    "max_drawdown": -0.026852024630458438,
+    "hit_rate": 0.6090909090909091
   }
 }
 ```
 
-Signals chosen per block: {'sent_mean': 280}
+Signals chosen per block: {'sent_mean': 220}
+
+Cost sensitivity (same trades, different cost per unit of turnover):
+
+|   cost_bps |   ann_return |   sharpe |   max_drawdown |
+|-----------:|-------------:|---------:|---------------:|
+|          0 |       0.4558 |   4.241  |       -0.02685 |
+|          2 |       0.3559 |   3.448  |       -0.02948 |
+|          5 |       0.2187 |   2.257  |       -0.03928 |
+|         10 |       0.02   |   0.2662 |       -0.08356 |
+|         20 |      -0.2857 |  -3.727  |       -0.256   |
+|         50 |      -0.7555 | -15.58   |       -0.7076  |
 
 Placebo (signal shuffled across tickers each day, 30 runs): real net Sharpe
-0.19 beats **100%** of placebo runs
-(placebo median -4.35,
-95th pct -3.15).
+0.27 beats **100%** of placebo runs
+(placebo median -4.25,
+95th pct -2.62).
 
 ![equity](equity.png)
 
-## 6. For comparison: each signal traded for the whole period (in-sample, optimistic)
+## 6. For comparison: each signal traded for the whole development period (hindsight, optimistic)
 
 | signal           |   gross_ann_return |   gross_sharpe |   net_ann_return |   net_sharpe |   net_max_drawdown |
 |:-----------------|-------------------:|---------------:|-----------------:|-------------:|-------------------:|
-| sent_mean        |             0.5105 |          4.601 |          0.05885 |       0.6746 |           -0.07473 |
-| sent_weighted    |             0.3655 |          3.428 |         -0.04531 |      -0.4562 |           -0.1239  |
-| sent_change      |             0.3255 |          3.234 |         -0.08184 |      -0.9193 |           -0.1644  |
-| mentions_z       |             0.1394 |          1.504 |         -0.1366  |      -1.592  |           -0.2387  |
-| attention_x_sent |             0.2994 |          2.872 |         -0.04649 |      -0.465  |           -0.1543  |
+| sent_mean        |            0.5105  |         4.627  |          0.06094 |       0.7022 |           -0.08356 |
+| sent_change      |            0.2859  |         2.86   |         -0.1119  |      -1.281  |           -0.1752  |
+| mentions_z       |            0.05811 |         0.6757 |         -0.2022  |      -2.466  |           -0.2394  |
+| attention_x_sent |            0.2841  |         2.644  |         -0.06634 |      -0.6627 |           -0.1696  |
+
+## 7. Locked hold-out
+
+Evaluated once with `--final`. Everything above was decided without it.
+
+Next-day IC on the hold-out:
+
+| signal           | target   |   days |   mean_ic |   ic_std |   t_stat |        p |   pct_days_positive |    q_bh |
+|:-----------------|:---------|-------:|----------:|---------:|---------:|---------:|--------------------:|--------:|
+| sent_mean        | next_ret |    120 |  0.04525  |   0.18   |  2.754   | 0.006821 |              0.5917 | 0.03411 |
+| sent_change      | next_ret |    120 |  0.0322   |   0.169  |  2.087   | 0.039    |              0.6083 | 0.0975  |
+| mentions_z       | next_ret |    120 |  0.01214  |   0.1957 |  0.6794  | 0.4982   |              0.55   | 0.6227  |
+| attention_x_sent | next_ret |    120 |  0.02752  |   0.1908 |  1.58    | 0.1168   |              0.5917 | 0.1947  |
+| mentions         | next_ret |    120 | -0.001696 |   0.1957 | -0.09495 | 0.9245   |              0.475  | 0.9245  |
+
+Sentiment vs attention on the hold-out (Fama-MacBeth):
+
+| signal     |   days |   mean_coef |   t_stat |       p |
+|:-----------|-------:|------------:|---------:|--------:|
+| sent_mean  |    120 |    0.04468  |   2.605  | 0.01036 |
+| mentions_z |    120 |    0.009971 |   0.5367 | 0.5925  |
+
+Walk-forward backtest on the hold-out days:
+
+```
+{
+  "net": {
+    "days": 121,
+    "total_return": -0.03859863189046431,
+    "ann_return": -0.07870940037297813,
+    "ann_vol": 0.09535455617596243,
+    "sharpe": -0.812341911691181,
+    "max_drawdown": -0.12054139774920047,
+    "hit_rate": 0.4793388429752066
+  },
+  "gross": {
+    "days": 121,
+    "total_return": 0.13553575694901898,
+    "ann_return": 0.3030577973843098,
+    "ann_vol": 0.09560577399922515,
+    "sharpe": 2.8175726250908433,
+    "max_drawdown": -0.0674333494955599,
+    "hit_rate": 0.5454545454545454
+  }
+}
+```
+

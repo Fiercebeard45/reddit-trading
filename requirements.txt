@@ -8,6 +8,8 @@ yfinance>=0.2.40
 matplotlib>=3.8
 tabulate>=0.9
 pytest>=8
+exchange_calendars>=4.5   # NYSE trading calendar with early closes
+pytrends>=4.9             # Google Trends (only for --attention trends)
 # Optional:
 # zstandard          # to read the monthly .zst Reddit dump files
 # transformers torch # to use --scorer finbert

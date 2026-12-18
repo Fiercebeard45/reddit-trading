@@ -39,6 +39,10 @@ class BacktestConfig:
     train_days: int = 120          # walk-forward: days used to choose the signal
     test_days: int = 20            # walk-forward: days traded before re-choosing
     min_names: int = 5             # skip a day if fewer tickers than this have a signal
+    purge_days: int = 1            # gap between training labels and the first traded day
+    min_ic_days: int = 20          # a candidate needs at least this many daily ICs in training
     candidate_signals: list = field(default_factory=lambda: [
-        "sent_mean", "sent_weighted", "sent_change", "mentions_z", "attention_x_sent",
+        # sent_weighted is left out on purpose: it uses archived upvote counts that
+        # weren't visible at decision time (look-ahead).
+        "sent_mean", "sent_change", "mentions_z", "attention_x_sent",
     ])

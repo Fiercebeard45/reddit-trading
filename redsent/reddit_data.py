@@ -67,8 +67,9 @@ def fetch_arctic_shift(
         }
         for attempt in range(5):
             resp = session.get(endpoint, params=params, timeout=60)
-            if resp.status_code == 429 or resp.status_code >= 500:
-                time.sleep(2 ** attempt)
+            # 422 shows up occasionally under load; it succeeds on retry.
+            if resp.status_code in (422, 429) or resp.status_code >= 500:
+                time.sleep(2 ** attempt + 1)
                 continue
             resp.raise_for_status()
             break
@@ -125,21 +126,35 @@ def read_dump(path: str | Path, kind: str, subreddits: list[str] | None = None,
     return pd.DataFrame(rows, columns=COLUMNS)
 
 
+def _month_chunks(start: str, end: str) -> list[tuple[str, str]]:
+    edges = list(pd.date_range(start, end, freq="MS").strftime("%Y-%m-%d"))
+    edges = sorted(set([start, *edges, end]))
+    return [(a, b) for a, b in zip(edges[:-1], edges[1:]) if a < b]
+
+
 def load_reddit(subreddits: list[str], start: str, end: str, cache_dir: Path,
-                include_comments: bool = False) -> pd.DataFrame:
-    """Fetch from Arctic Shift, caching each subreddit/kind to a CSV so re-runs are instant."""
+                include_comments: bool = False, workers: int = 3) -> pd.DataFrame:
+    """Fetch from Arctic Shift one month at a time, caching each month to CSV.
+
+    Re-runs only download months that aren't cached yet. A few months are fetched
+    in parallel; keep `workers` small to be polite to a free service.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
     cache_dir.mkdir(parents=True, exist_ok=True)
     kinds = ["post", "comment"] if include_comments else ["post"]
-    frames = []
-    for sub in subreddits:
-        for kind in kinds:
-            f = cache_dir / f"{sub}_{kind}_{start}_{end}.csv.gz"
-            if f.exists():
-                frames.append(pd.read_csv(f, keep_default_na=False))
-                continue
-            print(f"  fetching r/{sub} {kind}s {start} -> {end} from Arctic Shift ...")
-            df = fetch_arctic_shift(sub, start, end, kind=kind)
-            df.to_csv(f, index=False)
-            print(f"    {len(df):,} {kind}s")
-            frames.append(df)
+    jobs = [(sub, kind, a, b) for sub in subreddits for kind in kinds for a, b in _month_chunks(start, end)]
+
+    def one(job):
+        sub, kind, a, b = job
+        f = cache_dir / f"{sub}_{kind}_{a}_{b}.csv.gz"
+        if f.exists():
+            return pd.read_csv(f, keep_default_na=False)
+        df = fetch_arctic_shift(sub, a, b, kind=kind)
+        df.to_csv(f, index=False)
+        print(f"  r/{sub} {kind}s {a} -> {b}: {len(df):,}", flush=True)
+        return df
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        frames = list(pool.map(one, jobs))
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=COLUMNS)

@@ -55,6 +55,9 @@ def make_synthetic(tickers: list[str], start: str = "2024-01-01", days: int = 40
     mood = np.tanh(mood)
 
     close = pd.DataFrame(100 * np.cumprod(1 + ret, axis=0), index=dates, columns=tickers)
+    # Split each day's move: ~40% happens overnight (in the open), the rest intraday.
+    prev = close.shift(1).fillna(100.0)
+    open_ = prev * (1 + 0.4 * pd.DataFrame(ret, index=dates, columns=tickers))
 
     closes_utc = (dates.tz_localize(MARKET_TZ) + pd.Timedelta(hours=16)).tz_convert("UTC")
     rows = []
@@ -80,4 +83,4 @@ def make_synthetic(tickers: list[str], start: str = "2024-01-01", days: int = 40
                     "score": int(rng.lognormal(1.5, 1.2)), "kind": "post",
                 })
                 pid += 1
-    return pd.DataFrame(rows), close
+    return pd.DataFrame(rows), {"open": open_, "close": close}

@@ -24,14 +24,31 @@ Every later step is a way of answering that honestly.
 
 `features.py: assign_trading_day`
 
-A post at 3:59pm ET Monday can inform a trade at Monday's close. A post at 4:01pm
-can't; the market has closed. So each post is assigned to the **first close after
-it was written**. Weekend posts go to Monday.
+A post at 3:59pm ET Monday can't really inform a trade at Monday's close. You
+still have to fetch it, score it, decide, and get an order in, and orders to trade
+at the close (market-on-close) are due around 3:50pm. So each post is assigned to
+the first **information cutoff** after it was written: 30 minutes before the
+close by default (`--cutoff-minutes`). The cutoff uses the real NYSE calendar,
+including early closes such as 1pm the day after Thanksgiving. Weekend posts go to
+Monday.
+
+There's also a more conservative way to trade (`--execution next_open`): decide
+after the close, buy at the next day's open, sell at that day's close. It misses
+the overnight move but needs no rush.
 
 This is the most common source of fake results. If you bucket posts by calendar
 date instead, any after-hours post about a big after-hours move (earnings!) gets
 credited with "predicting" a move it actually reacted to. The test
 `test_trading_day_assignment_respects_close` pins this behaviour down.
+
+The same rule applies to attention data from Wikipedia and Google Trends. They
+report per UTC day, which ends at 7-8pm New York time, so a day's value counts
+for the next trading day.
+
+**Upvotes are a trap too.** Archived posts carry their score as of when they were
+archived, which can be hours or days later. Weighting posts by upvotes would let
+the backtest see popularity that didn't exist at decision time. `sent_weighted`
+is still computed for reference but is never traded or tested.
 
 The same rule applies to every rolling statistic: `mentions_z` compares today's
 chatter with the *previous* 20 days, never including today
@@ -44,11 +61,15 @@ chatter with the *previous* 20 days, never including today
 | Signal | Meaning |
 |---|---|
 | `sent_mean` | average sentiment of today's mentions |
-| `sent_weighted` | same, weighted by `1 + log(1 + upvotes)` |
+| `sent_weighted` | same, weighted by upvotes. **Reference only** (look-ahead, see step 1) |
 | `sent_change` | today's sentiment minus the ticker's 5-day average (a *surprise* in mood) |
 | `mentions_z` | how unusual today's mention count is for this ticker (abnormal attention) |
 | `attention_x_sent` | loud *and* positive (or loud and negative) |
 | `mentions` | raw mention count |
+
+Each ticker is scored on the sentences that mention it, not the whole post.
+"NVDA is overvalued, selling. Buying AMD instead." is bearish NVDA and bullish
+AMD; scoring the whole post would give both the same mixed score.
 
 Write the list down **before** looking at results. Every signal you try is
 another lottery ticket (see step 4), and a list you keep adding to after peeking
@@ -102,13 +123,21 @@ model that already uses yesterday's return improve the forecast of today's
 return? It's another angle on "does sentiment lead price, or follow it?". It's
 also per-ticker, so the same power problem applies.
 
+**Fama-MacBeth: sentiment beyond attention.** Busy stocks get talked about, so a
+sentiment "effect" might just be an attention effect. Each day, regress the
+ranks of tomorrow's returns on the ranks of several signals at once: Reddit
+sentiment, Reddit mention volume, Wikipedia views and Google Trends. Average each
+coefficient over days and t-test it. A significant `sent_mean` coefficient would
+mean Reddit's *tone* adds something that plain attention doesn't.
+
 ## Step 5. Keep a hold-out and touch it once
 
-`run.py --holdout 0.3`
+`run.py --holdout 0.3`, `--final`
 
-All the tests above run on the first 70% of days. The last 30% is untouched
-until the end, then checked once (section 4 of each report). In the edge run,
-`sent_mean` holds up (IC 0.047, q = 0.03). In the no-edge run, nothing does.
+Every table in the report, backtest included, uses only the first 70% of days.
+The last 30% is **locked**: the report doesn't show it until you run with
+`--final`. In the edge run, `sent_mean` holds up there (IC 0.045, q = 0.03). In
+the no-edge run, nothing does.
 
 The rule that makes this work: **if you look at the hold-out, change something,
 and look again, it's no longer a hold-out.** If you need to iterate, carve out a
@@ -129,19 +158,28 @@ outliers, and it matches the IC test.
 
 `backtest.py: walk_forward_plan, run_rule`
 
-**Walk-forward** means: use the previous 120 days to pick which candidate
+**Walk-forward** means: use the previous 60 days to pick which candidate
 signal (and which direction) to trade, trade it for the next 20 days, slide
-forward, repeat. The P&L you report is the stitched-together 20-day blocks, each
+forward, repeat. Training stops one day short of the first traded day (a
+*purge*): the last training day's label is tomorrow's return, which isn't known
+when you have to decide. The P&L you report is the stitched-together 20-day blocks, each
 traded with a choice made only from the past. This is the honest version of
 "I picked the best signal". The table in section 6 of the report shows the
 dishonest version (every signal over the whole period, picked with hindsight)
 for contrast.
 
+Two details that make the simulation honest: a name whose next-day return is
+missing (halt, delisting, bad data) stays in the book and is booked at zero,
+because you couldn't have known in advance. And turnover is measured against
+yesterday's positions *after* they drifted with yesterday's returns, since that's
+what you'd actually have to trade.
+
 **Costs.** Every day we pay `cost_bps` (default 10 bps = 0.10%) on the fraction of
 the book we trade. This is the step that most often kills a strategy, and it does
-here: the edge run's walk-forward is a **4.1 Sharpe before costs and 0.19 after**.
+here: the edge run's walk-forward is a **4.2 Sharpe before costs and 0.27 after**.
 The average daily turnover is 1.4, meaning the strategy replaces most of its
-positions every day. Typical fixes, all things to try next:
+positions every day: at 10 bps that's about 35% a year in costs. The report's
+cost-sensitivity table shows the same trades at 0 to 50 bps. Typical fixes, all things to try next:
 
 * smooth the signal (e.g. a 3-5 day average) so positions change slowly,
 * rebalance weekly instead of daily,
@@ -179,6 +217,24 @@ A backtest is still a simulation. Before real money:
 
 Most brokers (Alpaca, Interactive Brokers) offer free paper-trading accounts with
 an API, which makes step 2 easy to automate.
+
+## What 2024 real data said
+
+Nothing survived. No Reddit signal, and neither Wikipedia views nor Google
+Trends, predicted next-day returns for these 30 large, liquid tickers, in the
+development period or the hold-out. Holding attention fixed, Reddit sentiment
+added nothing.
+
+One lesson worth keeping: an early version of the pipeline found `sent_mean`
+"nearly significant" (p = 0.017). Scoring each ticker on its own sentences and
+moving posts from the last 30 minutes before the close to the next day made it
+vanish (p = 0.82). **A result that depends on details like that was never
+real.** Checking robustness to reasonable changes is a test in its own right.
+
+Directions that might still work, roughly in order of promise: longer horizons
+(3-5 days), market-adjusted returns, volatility or volume rather than direction
+as the target, smaller and more retail-heavy stocks, event studies around large
+attention spikes, and slower rebalancing to cut costs.
 
 ## What the research generally finds
 

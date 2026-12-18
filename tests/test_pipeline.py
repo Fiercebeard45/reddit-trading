@@ -18,20 +18,37 @@ def test_tagger_rules():
     assert t.tag("$XYZ is not in the universe") == set()
 
 
-def test_trading_day_assignment_respects_close():
+def test_trading_day_assignment_respects_cutoff():
     days = pd.bdate_range("2024-01-01", periods=5)     # Mon 1 Jan .. Fri 5 Jan
     et = lambda s: pd.Timestamp(s, tz="America/New_York").tz_convert("UTC").timestamp()
     posts = pd.Series([
-        et("2024-01-02 15:59"),   # before Tue close -> Tue
-        et("2024-01-02 16:01"),   # after Tue close  -> Wed
+        et("2024-01-02 15:29"),   # before Tue 3:30pm cutoff -> Tue
+        et("2024-01-02 15:45"),   # after the cutoff, before close -> Wed
         et("2024-01-06 12:00"),   # Saturday         -> beyond range -> NaT
         et("2023-12-31 12:00"),   # Sunday before    -> Mon
     ]).astype(int)
-    got = assign_trading_day(posts, days)
+    got = assign_trading_day(posts, days, cutoff_minutes=30)
     assert got.iloc[0] == pd.Timestamp("2024-01-02")
     assert got.iloc[1] == pd.Timestamp("2024-01-03")
     assert pd.isna(got.iloc[2])
     assert got.iloc[3] == pd.Timestamp("2024-01-01")
+
+
+def test_early_close_uses_exchange_calendar():
+    pytest.importorskip("exchange_calendars")
+    days = pd.DatetimeIndex(["2024-11-29", "2024-12-02"])   # day after Thanksgiving closes at 1pm
+    et = lambda s: pd.Timestamp(s, tz="America/New_York").tz_convert("UTC").timestamp()
+    got = assign_trading_day(pd.Series([et("2024-11-29 12:15"), et("2024-11-29 12:45")]).astype(int), days, 30)
+    assert got.tolist() == [pd.Timestamp("2024-11-29"), pd.Timestamp("2024-12-02")]
+
+
+def test_multi_ticker_posts_are_scored_per_sentence():
+    from redsent.features import explode_mentions
+    t = TickerTagger(["NVDA", "AMD"])
+    posts = pd.DataFrame({"title": ["NVDA is overvalued, selling it all."],
+                          "body": ["Buying AMD instead, great products."]})
+    m = explode_mentions(posts, t).set_index("ticker")["text"]
+    assert "AMD" not in m["NVDA"] and "NVDA" not in m["AMD"]
 
 
 def test_features_use_only_the_past():
@@ -54,6 +71,13 @@ def test_benjamini_hochberg_matches_statsmodels():
     np.testing.assert_allclose(ours, theirs)
 
 
+def test_tied_signals_dont_depend_on_sort_order():
+    day = pd.DataFrame({"ticker": list("ABCDEF"), "s": [1.0, 2.0, 3.0, 3.0, 5.0, 6.0]})
+    w = backtest.target_weights(day, "s", quantile=0.5, min_names=5)   # k = 3, C and D tie at the edge
+    assert w["C"] == 0 and w["D"] == 0
+    assert w.sum() == pytest.approx(0.0)
+
+
 def test_weights_are_market_neutral():
     day = pd.DataFrame({"ticker": list("ABCDEFGHIJ"), "s": np.arange(10.0)})
     w = backtest.target_weights(day, "s", quantile=0.2, min_names=5)
@@ -67,8 +91,8 @@ def synthetic_panel():
     from redsent.run import build_panel
     from redsent.synthetic import make_synthetic
     tickers = ["AAPL", "MSFT", "NVDA", "AMD", "TSLA", "AMZN", "GOOGL", "META", "NFLX", "INTC"]
-    posts, close = make_synthetic(tickers, days=250, edge=0.004, seed=1)
-    panel, _ = build_panel(posts, close, tickers, "vader")
+    posts, prices = make_synthetic(tickers, days=250, edge=0.004, seed=1)
+    panel, _ = build_panel(posts, prices, tickers, "vader")
     return panel.dropna(subset=["next_ret"])
 
 
@@ -84,3 +108,32 @@ def test_walk_forward_never_trades_training_days(synthetic_panel):
     assert plan.index.min() == dates[60]
     pnl = backtest.run_rule(synthetic_panel, plan, cfg)
     assert backtest.metrics(pnl["gross"])["sharpe"] > 0
+
+
+def test_future_returns_dont_change_earlier_decisions(synthetic_panel):
+    cfg = BacktestConfig(train_days=60, test_days=20, cost_bps=0)
+    dates = np.sort(synthetic_panel["date"].unique())
+    k = 100                                  # a block starts here (60 + 2*20)
+    plan_a = backtest.walk_forward_plan(synthetic_panel, cfg)
+    scrambled = synthetic_panel.copy()
+    late = scrambled["date"] >= dates[k - cfg.purge_days]   # labels not yet known at dates[k]
+    rng = np.random.default_rng(0)
+    scrambled.loc[late, "next_ret"] = rng.normal(0, 0.05, late.sum())
+    plan_b = backtest.walk_forward_plan(scrambled, cfg)
+    early = plan_a.index <= dates[k]
+    pd.testing.assert_frame_equal(plan_a[early], plan_b[plan_b.index <= dates[k]])
+
+
+def test_attention_day_maps_to_next_trading_day():
+    from redsent.attention import attention_features
+    days = pd.bdate_range("2024-01-01", periods=40)
+    raw = pd.DataFrame({"day": pd.date_range("2024-01-01", periods=50), "ticker": "AAA",
+                        "views": np.tile([100, 200, 300], 17)[:50]})
+    a = attention_features(raw, "views", days, "wiki").dropna()
+    # Monday 8 Jan (UTC) ends after Monday's close, so it belongs to Tuesday 9 Jan.
+    assert pd.Timestamp("2024-01-08") not in set(a["date"]) or a["date"].min() > pd.Timestamp("2024-01-08")
+    raw2 = raw.copy()
+    raw2.loc[raw2["day"] == "2024-01-22", "views"] = 10**6     # spike on Monday 22 Jan
+    b = attention_features(raw2, "views", days, "wiki").set_index("date")["wiki_z"]
+    assert b[pd.Timestamp("2024-01-23")] > 5                # shows up Tuesday
+    assert b[pd.Timestamp("2024-01-22")] < 5                # not Monday
