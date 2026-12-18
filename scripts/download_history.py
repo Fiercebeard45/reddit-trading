@@ -38,6 +38,13 @@ if __name__ == "__main__":
     CACHE.mkdir(parents=True, exist_ok=True)
     years = [int(y) for y in sys.argv[1:]] or [2025]
     jobs = [(s, a, b) for y in years for (a, b) in months(y) for s in DEFAULT_SUBREDDITS]
+    def safe(args):
+        # One bad month shouldn't kill the whole download; rerun the script to retry it.
+        try:
+            job(args)
+        except Exception as e:
+            print(f"FAILED r/{args[0]} {args[1]}: {e}", flush=True)
+
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for _ in pool.map(job, jobs):
+        for _ in pool.map(safe, jobs):
             pass
