@@ -65,7 +65,7 @@ def fetch_arctic_shift(
             "subreddit": subreddit, "after": after, "before": before,
             "limit": page_size, "sort": "asc", "fields": fields,
         }
-        for attempt in range(5):
+        for attempt in range(8):
             try:
                 resp = session.get(endpoint, params=params, timeout=60)
             except requests.exceptions.RequestException:
